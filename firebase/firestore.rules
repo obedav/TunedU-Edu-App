@@ -1,0 +1,327 @@
+// Firestore Security Rules for TunedU Nigerian Exam Prep Platform
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions for authentication and authorization
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isValidUser() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isPremiumUser() {
+      return isAuthenticated() &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isPremium == true;
+    }
+
+    function hasValidSubscription() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/subscriptions/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.status == 'active' &&
+             get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.endDate > request.time;
+    }
+
+    function isValidExamType(examType) {
+      return examType in ['JAMB', 'WAEC', 'NECO'];
+    }
+
+    function isValidSubject(subject) {
+      return subject in [
+        'Mathematics', 'English Language', 'Physics', 'Chemistry', 'Biology',
+        'Economics', 'Government', 'Literature in English', 'Geography', 'History',
+        'Agricultural Science', 'Commerce', 'Accounting', 'Further Mathematics',
+        'Computer Studies', 'Civic Education', 'Technical Drawing', 'Food and Nutrition',
+        'Health Education', 'Visual Arts', 'Music', 'French', 'Arabic', 'Hausa', 'Igbo', 'Yoruba'
+      ];
+    }
+
+    function isValidNigerianState(state) {
+      return state in [
+        'Abia', 'Adamawa', 'Akwa Ibom', 'Anambra', 'Bauchi', 'Bayelsa', 'Benue',
+        'Borno', 'Cross River', 'Delta', 'Ebonyi', 'Edo', 'Ekiti', 'Enugu', 'FCT',
+        'Gombe', 'Imo', 'Jigawa', 'Kaduna', 'Kano', 'Katsina', 'Kebbi', 'Kogi',
+        'Kwara', 'Lagos', 'Nasarawa', 'Niger', 'Ogun', 'Ondo', 'Osun', 'Oyo',
+        'Plateau', 'Rivers', 'Sokoto', 'Taraba', 'Yobe', 'Zamfara'
+      ];
+    }
+
+    function isValidLanguage(lang) {
+      return lang in ['en', 'ha', 'ig', 'yo'];
+    }
+
+    // Users collection - Core user profiles
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+
+      allow create: if isOwner(userId) &&
+                   isValidUserData(resource.data) &&
+                   resource.data.createdAt == request.time &&
+                   resource.data.uid == userId;
+
+      allow update: if isOwner(userId) &&
+                   isValidUserData(resource.data) &&
+                   resource.data.uid == userId &&
+                   resource.data.createdAt == resource.data.createdAt;
+
+      allow delete: if isOwner(userId) || isAdmin();
+
+      function isValidUserData(data) {
+        return data.keys().hasAll(['uid', 'createdAt', 'lastActiveAt', 'isGuest', 'isPremium', 'preferredLanguage', 'onboardingCompleted']) &&
+               (data.state == null || isValidNigerianState(data.state)) &&
+               isValidLanguage(data.preferredLanguage) &&
+               data.examTypes is list &&
+               data.examTypes.size() <= 3 &&
+               data.totalQuestionsAnswered >= 0 &&
+               data.totalExamsTaken >= 0 &&
+               data.averageScore >= 0 && data.averageScore <= 100;
+      }
+    }
+
+    // Questions collection - Exam questions database
+    match /questions/{questionId} {
+      // All authenticated users can read active questions
+      allow read: if isAuthenticated() && resource.data.isActive == true;
+
+      // Only admins and content creators can write questions
+      allow create, update: if isAdmin() &&
+                           isValidQuestionData(resource.data) &&
+                           isValidExamType(resource.data.examType) &&
+                           isValidSubject(resource.data.subject);
+
+      // Only admins can delete questions (soft delete by setting isActive = false)
+      allow delete: if isAdmin();
+
+      function isValidQuestionData(data) {
+        return data.keys().hasAll(['examType', 'subject', 'question', 'options', 'correctAnswer', 'difficulty', 'isActive', 'createdAt', 'updatedAt']) &&
+               data.options.size() >= 2 && data.options.size() <= 6 &&
+               data.correctAnswer >= 0 && data.correctAnswer < data.options.size() &&
+               data.difficulty in ['easy', 'medium', 'hard'] &&
+               data.timesAnswered >= 0 &&
+               data.timesCorrect >= 0 &&
+               data.averageTimeSpent >= 0;
+      }
+    }
+
+    // Exam Sessions - User exam sessions
+    match /examSessions/{sessionId} {
+      // Users can only access their own sessions
+      allow read, create, update: if isAuthenticated() &&
+                                  resource.data.userId == request.auth.uid &&
+                                  isValidExamSession(resource.data);
+
+      // Users can delete their own sessions within 24 hours
+      allow delete: if isOwner(resource.data.userId) &&
+                   (request.time - resource.data.startedAt).seconds() < 86400;
+
+      function isValidExamSession(data) {
+        return data.keys().hasAll(['userId', 'examType', 'subjects', 'status', 'startedAt']) &&
+               data.userId == request.auth.uid &&
+               isValidExamType(data.examType) &&
+               data.subjects is list &&
+               data.subjects.size() <= 10 &&
+               data.status in ['active', 'paused', 'completed', 'abandoned'] &&
+               data.totalQuestions > 0 && data.totalQuestions <= 500 &&
+               data.timeLimit > 0 && data.timeLimit <= 300; // Max 5 hours
+      }
+    }
+
+    // User Progress - Learning progress tracking
+    match /userProgress/{progressId} {
+      // Users can only access their own progress
+      // Progress ID format: {userId}_{examType}
+      allow read, create, update: if isAuthenticated() &&
+                                 progressId.split('_')[0] == request.auth.uid &&
+                                 isValidProgressData(resource.data);
+
+      allow delete: if isOwner(progressId.split('_')[0]) && isAdmin();
+
+      function isValidProgressData(data) {
+        return data.keys().hasAll(['userId', 'examType', 'totalQuestionsAnswered', 'totalCorrectAnswers', 'updatedAt']) &&
+               data.userId == request.auth.uid &&
+               isValidExamType(data.examType) &&
+               data.totalQuestionsAnswered >= 0 &&
+               data.totalCorrectAnswers >= 0 &&
+               data.totalCorrectAnswers <= data.totalQuestionsAnswered &&
+               data.averageScore >= 0 && data.averageScore <= 100 &&
+               data.currentStreak >= 0 &&
+               data.longestStreak >= 0;
+      }
+    }
+
+    // Subscriptions - Premium subscription management
+    match /subscriptions/{userId} {
+      // Users can read their own subscription
+      allow read: if isOwner(userId);
+
+      // Only cloud functions can create/update subscriptions
+      allow create, update: if false; // Handled by cloud functions only
+
+      // Users can request cancellation (not direct deletion)
+      allow delete: if false; // Handled by cloud functions only
+    }
+
+    // Subscription Events - Audit log for subscriptions
+    match /subscriptionEvents/{eventId} {
+      // Users can read their own subscription events
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+
+      // Only cloud functions can write events
+      allow create: if false; // Handled by cloud functions only
+      allow update, delete: if false;
+    }
+
+    // Content Metadata - Question statistics and curriculum info
+    match /contentMetadata/{metadataId} {
+      // All authenticated users can read metadata
+      allow read: if isAuthenticated();
+
+      // Only admins and cloud functions can update
+      allow create, update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Analytics Events - User behavior tracking
+    match /analyticsEvents/{eventId} {
+      // Users can create their own analytics events
+      allow create: if isAuthenticated() &&
+                   resource.data.userId == request.auth.uid &&
+                   isValidAnalyticsEvent(resource.data);
+
+      // Only admins can read analytics events
+      allow read: if isAdmin();
+
+      // No updates or deletes allowed
+      allow update, delete: if false;
+
+      function isValidAnalyticsEvent(data) {
+        return data.keys().hasAll(['userId', 'eventType', 'timestamp']) &&
+               data.userId == request.auth.uid &&
+               data.timestamp is timestamp &&
+               (data.timestamp - request.time).seconds() < 300; // Event must be recent (5 minutes)
+      }
+    }
+
+    // Feedback and Support - User feedback collection
+    match /feedback/{feedbackId} {
+      // Users can create feedback
+      allow create: if isAuthenticated() &&
+                   resource.data.userId == request.auth.uid &&
+                   isValidFeedback(resource.data);
+
+      // Users can read their own feedback
+      allow read: if isAuthenticated() &&
+                 (resource.data.userId == request.auth.uid || isAdmin());
+
+      // Only admins can update feedback (for status changes)
+      allow update: if isAdmin();
+
+      // No deletes allowed
+      allow delete: if false;
+
+      function isValidFeedback(data) {
+        return data.keys().hasAll(['userId', 'type', 'message', 'createdAt']) &&
+               data.userId == request.auth.uid &&
+               data.type in ['bug', 'suggestion', 'content_error', 'general'] &&
+               data.message is string &&
+               data.message.size() <= 1000 &&
+               data.createdAt == request.time;
+      }
+    }
+
+    // Admin collection - Admin user management
+    match /admins/{adminId} {
+      // Only existing admins can read admin list
+      allow read: if isAdmin();
+
+      // No creation through client - handled server-side only
+      allow create, update, delete: if false;
+    }
+
+    // Leaderboards - Competition rankings (if enabled)
+    match /leaderboards/{leaderboardId} {
+      // All users can read leaderboards
+      allow read: if isAuthenticated();
+
+      // Only cloud functions can update leaderboards
+      allow create, update, delete: if false;
+    }
+
+    // Achievements - User achievements and badges
+    match /achievements/{achievementId} {
+      // Users can read their own achievements
+      allow read: if isAuthenticated() &&
+                 resource.data.userId == request.auth.uid;
+
+      // Only cloud functions can create achievements
+      allow create: if false;
+
+      // No updates or deletes allowed
+      allow update, delete: if false;
+    }
+
+    // Study Groups - Collaborative learning (if enabled)
+    match /studyGroups/{groupId} {
+      // Members can read group data
+      allow read: if isAuthenticated() &&
+                 request.auth.uid in resource.data.members;
+
+      // Group admins can update
+      allow update: if isAuthenticated() &&
+                   request.auth.uid in resource.data.admins &&
+                   isValidStudyGroup(resource.data);
+
+      // Users can create groups
+      allow create: if isAuthenticated() &&
+                   request.auth.uid in resource.data.admins &&
+                   isValidStudyGroup(resource.data);
+
+      // Group admins can delete
+      allow delete: if isAuthenticated() &&
+                   request.auth.uid in resource.data.admins;
+
+      function isValidStudyGroup(data) {
+        return data.keys().hasAll(['name', 'members', 'admins', 'examTypes', 'isPublic', 'createdAt']) &&
+               data.members.size() <= 50 &&
+               data.admins.size() >= 1 &&
+               request.auth.uid in data.admins &&
+               data.examTypes is list &&
+               data.examTypes.size() <= 3;
+      }
+    }
+
+    // Notifications - Push notification tracking
+    match /notifications/{notificationId} {
+      // Users can read their own notifications
+      allow read: if isAuthenticated() &&
+                 resource.data.userId == request.auth.uid;
+
+      // Users can update to mark as read
+      allow update: if isAuthenticated() &&
+                   resource.data.userId == request.auth.uid &&
+                   resource.data.keys().hasOnly(['read', 'readAt']) &&
+                   resource.data.read == true;
+
+      // Only cloud functions can create notifications
+      allow create, delete: if false;
+    }
+
+    // Rate limiting and abuse prevention
+    match /{document=**} {
+      // Global rate limiting rules would be implemented here
+      // For now, we rely on Firebase's built-in protections
+    }
+  }
+}

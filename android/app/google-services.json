@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "627458475263",
+    "project_id": "tunedu-nigeria",
+    "storage_bucket": "tunedu-nigeria.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:627458475263:android:490021fda0fff628e7b8ca",
+        "android_client_info": {
+          "package_name": "com.tunedu"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAmXwIzYbOYVDJlD2qWkg-QOdZ_yG2Qlhg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
